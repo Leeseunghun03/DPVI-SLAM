@@ -82,13 +82,14 @@ class LongTermLoopClosure:
         trajectories = torch.full((2048, 3), -1, device='cuda', dtype=torch.long)
         trajectories[:,1] = torch.arange(2048)
 
-        out = self.matcher({"image0": fl[0], "image1": fl[1]})
-        i0, i1 = out["matches"][0].mT
-        trajectories[i1, 0] = i0
+        if min(f["keypoints"].shape[1] for f in fl) > 0:
+            out = self.matcher({"image0": fl[0], "image1": fl[1]})
+            i0, i1 = out["matches"][0].mT
+            trajectories[i1, 0] = i0
 
-        out = self.matcher({"image0": fl[2], "image1": fl[1]})
-        i2, i1 = out["matches"][0].mT
-        trajectories[i1, 2] = i2
+            out = self.matcher({"image0": fl[2], "image1": fl[1]})
+            i2, i1 = out["matches"][0].mT
+            trajectories[i1, 2] = i2
 
         trajectories = trajectories[torch.randperm(2048)]
         trajectories = trajectories[trajectories.min(dim=1).values >= 0]
@@ -101,6 +102,10 @@ class LongTermLoopClosure:
 
         desc1 = fl[1]['descriptors'][:,b]
         image_size = fl[1]["image_size"]
+
+        # No keypoint was tracked through the triplet
+        if n == 0:
+            return kps1.new_zeros(0, 3), {"keypoints": kps1, "descriptors": desc1, "image_size": image_size}
 
         kk = torch.arange(n).cuda().repeat(2)
         ii = torch.ones(2*n, device='cuda', dtype=torch.long)
@@ -227,8 +232,8 @@ class LongTermLoopClosure:
             j_feat[key] = j_feat[key][:,jz < th]
 
         # Early exit
-        if i_pts.numel() < MIN_NUM_INLIERS:
-            # print(f"Too few inliers (A): {i_pts.numel()=}")
+        if min(i_pts.numel(), j_pts.numel()) < MIN_NUM_INLIERS:
+            # print(f"Too few inliers (A): {i_pts.numel()=} {j_pts.numel()=}")
             return False
 
         """ Match between the two point clouds """
@@ -251,6 +256,11 @@ class LongTermLoopClosure:
         if num_inliers < MIN_NUM_INLIERS:
             # print(f"Too few inliers (C): {num_inliers=}")
             return False
+
+        # Refit the translation without scale
+        if self.fix_scale:
+            inliers = np.linalg.norm(i_pts @ (r * s).T + t - j_pts, axis=1) < 0.1
+            t = (j_pts[inliers] - i_pts[inliers] @ r.T).mean(axis=0)
 
         """ Run Pose-Graph Optimization (PGO) """
         far_rel_pose = make_pypose_Sim3(r, t, 1.0 if self.fix_scale else s)[None]

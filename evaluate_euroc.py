@@ -92,7 +92,8 @@ def run(cfg, network, seqdir, calib, stride=1, viz=False):
 
     reader.join()
 
-    return slam.terminate()
+    poses, tstamps = slam.terminate()
+    return poses, tstamps, slam.imu_enabled
 
 
 def ate(traj_ref, traj_est, correct_scale):
@@ -127,12 +128,14 @@ if __name__ == '__main__':
     results = {}
     for scene in args.scenes:
         seqdir = os.path.join(args.eurocdir, scene)
-        T_bc = None if cfg.ENABLE_IMU else np.array(cfg.T_BC).reshape(4, 4)
-        traj_ref = load_groundtruth(seqdir, T_bc)
 
         scene_results = []
         for i in range(args.trials):
-            poses, tstamps = run(cfg, args.network, seqdir, "calib/euroc.txt", args.stride, args.viz)
+            poses, tstamps, imu_enabled = run(cfg, args.network, seqdir, "calib/euroc.txt", args.stride, args.viz)
+
+            # poses are in the camera frame until the IMU is initialized
+            T_bc = None if imu_enabled else np.array(cfg.T_BC).reshape(4, 4)
+            traj_ref = load_groundtruth(seqdir, T_bc)
 
             traj_est = PoseTrajectory3D(
                 positions_xyz=poses[:,:3],

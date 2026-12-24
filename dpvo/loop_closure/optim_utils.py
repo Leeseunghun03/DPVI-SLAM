@@ -232,6 +232,10 @@ def perform_updates(input_poses, dSloop, ii_loop, jj_loop, iters, ep=0.0, lmbda=
 
     for itr in range(iters):
         resid, (J_Ginv_i, J_Ginv_j, iii, jjj) = residual(Ginv, input_poses, dSloop, ii_loop, jj_loop, jacobian=True)
+        if fix_scale:
+            # decouple the scale from the other variables
+            J_Ginv_i[:, :6, 6] = 0.0
+            J_Ginv_j[:, :6, 6] = 0.0
         residual_history.append(resid.square().mean().item())
         # print("#Residual", residual_history[-1])
         delta_pose, = cuda_ba.solve_system(J_Ginv_i, J_Ginv_j, iii, jjj, resid, ep, lmbda, freen)
