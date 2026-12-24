@@ -230,6 +230,24 @@ __global__ void patch_retr_kernel(
 }
 
 
+// equirectangular pixel and inverse range -> homogeneous point
+__device__ void
+iprojSphere(float x, float y, float d, float fx, float fy, float cx, float cy, float *X) {
+  const float lon = (x - cx) / fx;
+  const float lat = (y - cy) / fy;
+  X[0] = cosf(lat) * sinf(lon);
+  X[1] = sinf(lat);
+  X[2] = cosf(lat) * cosf(lon);
+  X[3] = d;
+}
+
+__device__ void
+projSphere(const float *X, float fx, float fy, float cx, float cy, float *x, float *y) {
+  *x = fx * atan2f(X[0], X[2]) + cx;
+  *y = fy * atan2f(X[1], sqrtf(X[0]*X[0] + X[2]*X[2])) + cy;
+}
+
+
 __global__ void reprojection_residuals_and_hessian(
     const torch::PackedTensorAccessor32<float,2,torch::RestrictPtrTraits> poses,
     const torch::PackedTensorAccessor32<float,4,torch::RestrictPtrTraits> patches,
@@ -280,10 +298,7 @@ __global__ void reprojection_residuals_and_hessian(
     float qj[4] = { poses[jx][3], poses[jx][4], poses[jx][5], poses[jx][6] };
 
     float Xi[4], Xj[4];
-    Xi[0] = (patches[kx][0][1][1] - cx) / fx;
-    Xi[1] = (patches[kx][1][1][1] - cy) / fy;
-    Xi[2] = 1.0;
-    Xi[3] = patches[kx][2][1][1];
+    iprojSphere(patches[kx][0][1][1], patches[kx][1][1][1], patches[kx][2][1][1], fx, fy, cx, cy, Xi);
     
     float tij[3], qij[4];
     relSE3(ti, qi, tj, qj, tij, qij);
@@ -294,17 +309,20 @@ __global__ void reprojection_residuals_and_hessian(
     const float Z = Xj[2];
     const float W = Xj[3];
 
-    const float d = (Z >= 0.2) ? 1.0 / Z : 0.0; 
-    const float d2 = d * d;
+    const float s = fmaxf(sqrtf(X*X + Z*Z), 1e-6f); // distance to the polar axis
+    const float R = sqrtf(X*X + Y*Y + Z*Z);
+    const float d2 = (R > 0.2f) ? 1.0f / (R*R) : 0.0f;
 
-    const float x1 = fx * (X / Z) + cx;
-    const float y1 = fy * (Y / Z) + cy;
+    float x1, y1;
+    projSphere(Xj, fx, fy, cx, cy, &x1, &y1);
 
-    const float rx = target[n][0] - x1;
+    // wrap the residual across the image seam
+    const float period = 2 * M_PI * fx;
+    float rx = target[n][0] - x1;
+    rx -= period * roundf(rx / period);
     const float ry = target[n][1] - y1;
 
-    const bool in_bounds = (sqrt(rx*rx + ry*ry) < 128) && (Z > 0.2) &&
-      (x1 > -64) && (y1 > -64) && (x1 < 2*cx + 64) && (y1 < 2*cy + 64);
+    const bool in_bounds = (sqrtf(rx*rx + ry*ry) < 128) && (R > 0.2f);
 
     const float mask = in_bounds ? 1.0 : 0.0;
 
@@ -313,25 +331,31 @@ __global__ void reprojection_residuals_and_hessian(
 
     for (int row=0; row<2; row++) {
 
-      float *Jj, Ji[6], Jz, r, w;
+      float Jp[3], Ji[6], Jz, r, w; // Jp: pixel w.r.t. point
 
       if (row == 0){
 
-        r = target[n][0] - x1;
+        r = rx;
         w = mask * weight[n][0];
 
-        Jz = fx * (tij[0] * d - tij[2] * (X * d2));
-        Jj = (float[6]){fx*W*d, 0, fx*-X*W*d2, fx*-X*Y*d2, fx*(1+X*X*d2), fx*-Y*d};
+        Jp[0] = fx * Z / (s*s);
+        Jp[1] = 0;
+        Jp[2] = -fx * X / (s*s);
 
       } else {
 
-        r = target[n][1] - y1;
+        r = ry;
         w = mask * weight[n][1];
 
-        Jz = fy * (tij[1] * d - tij[2] * (Y * d2));
-        Jj = (float[6]){0, fy*W*d, fy*-Y*W*d2, fy*(-1-Y*Y*d2), fy*(X*Y*d2), fy*X*d};
+        Jp[0] = -fy * X * Y * d2 / s;
+        Jp[1] = fy * s * d2;
+        Jp[2] = -fy * Y * Z * d2 / s;
 
       }
+
+      const float Jj[6] = {W*Jp[0], W*Jp[1], W*Jp[2],
+        Y*Jp[2] - Z*Jp[1], Z*Jp[0] - X*Jp[2], X*Jp[1] - Y*Jp[0]};
+      Jz = Jp[0]*tij[0] + Jp[1]*tij[1] + Jp[2]*tij[2];
 
       atomicAdd(&r_total[0],  w * r * r);
 
@@ -413,16 +437,11 @@ __global__ void reproject(
     for (int i=0; i<patches.size(2); i++) {
       for (int j=0; j<patches.size(3); j++) {
         
-        Xi[0] = (patches[kx][0][i][j] - cx) / fx;
-        Xi[1] = (patches[kx][1][i][j] - cy) / fy;
-        Xi[2] = 1.0;
-        Xi[3] = patches[kx][2][i][j];
+        iprojSphere(patches[kx][0][i][j], patches[kx][1][i][j], patches[kx][2][i][j], fx, fy, cx, cy, Xi);
 
         actSE3(tij, qij, Xi, Xj);
 
-        coords[n][0][i][j] = fx * (Xj[0] / Xj[2]) + cx;
-        coords[n][1][i][j] = fy * (Xj[1] / Xj[2]) + cy;
-        // coords[n][2][i][j] = 1.0 / Xj[2];
+        projSphere(Xj, fx, fy, cx, cy, &coords[n][0][i][j], &coords[n][1][i][j]);
 
       }
     }

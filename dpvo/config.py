@@ -38,6 +38,7 @@ _C.LOOP_RETR_THRESH = 0.04
 # Inertial
 _C.ENABLE_IMU = False
 _C.GRAVITY = 9.81
+_C.TIME_OFFSET = 0.0        # t_imu = t_cam + offset, seconds
 _C.T_BC = [1.0, 0.0, 0.0, 0.0,
            0.0, 1.0, 0.0, 0.0,
            0.0, 0.0, 1.0, 0.0,

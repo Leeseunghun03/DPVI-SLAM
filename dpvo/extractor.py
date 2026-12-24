@@ -2,6 +2,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .spherical import SphereConv2d
+
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_planes, planes, norm_fn='group', stride=1):
@@ -215,7 +217,7 @@ class BasicEncoder4(nn.Module):
         elif self.norm_fn == 'none':
             self.norm1 = nn.Sequential()
 
-        self.conv1 = nn.Conv2d(3, DIM, kernel_size=7, stride=2, padding=3)
+        self.conv1 = SphereConv2d(3, DIM, kernel_size=7, stride=2)
         self.relu1 = nn.ReLU(inplace=True)
 
         self.in_planes = DIM

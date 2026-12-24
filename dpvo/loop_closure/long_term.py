@@ -53,7 +53,9 @@ class LongTermLoopClosure:
         """ Pretty self explanitory! Alas, we can only use disk w/ lightglue. ORB is brittle """
         _, _, h, w = images.shape
         wh = torch.tensor([w, h]).view(1, 2).float().cuda()
-        features = self.detector(images, num_features, pad_if_not_divisible=True, window_size=15, score_threshold=40.0)
+        # one image at a time, a batch of full panoramas does not fit in memory
+        features = [self.detector(im[None], num_features, pad_if_not_divisible=True, window_size=15, score_threshold=40.0)[0]
+                    for im in images]
         return [{
             "keypoints": f.keypoints[None],
             "descriptors": f.descriptors[None],
@@ -217,14 +219,14 @@ class LongTermLoopClosure:
         """ Estimate 3d keypoints w/ features"""
         i_pts, i_feat = self.estimate_3d_keypoints(i)
         j_pts, j_feat = self.estimate_3d_keypoints(j)
-        _, _, iz = i_pts.mT
-        _, _, jz = j_pts.mT
-        th = 20 # a depth threshold. Far-away points aren't helpful
-        i_pts = i_pts[iz < th]
-        j_pts = j_pts[jz < th]
+        i_range = i_pts.norm(dim=-1)
+        j_range = j_pts.norm(dim=-1)
+        th = 20 # a range threshold. Far-away points aren't helpful
+        i_pts = i_pts[i_range < th]
+        j_pts = j_pts[j_range < th]
         for key in ['keypoints', 'descriptors']:
-            i_feat[key] = i_feat[key][:,iz < th]
-            j_feat[key] = j_feat[key][:,jz < th]
+            i_feat[key] = i_feat[key][:,i_range < th]
+            j_feat[key] = j_feat[key][:,j_range < th]
 
         # Early exit
         if i_pts.numel() < MIN_NUM_INLIERS:

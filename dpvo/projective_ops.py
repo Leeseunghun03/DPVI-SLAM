@@ -1,5 +1,5 @@
+import numpy as np
 import torch
-import torch.nn.functional as F
 
 from .lietorch import SE3, Sim3
 
@@ -21,11 +21,15 @@ def iproj(patches, intrinsics):
     x, y, d = patches.unbind(dim=2)
     fx, fy, cx, cy = intrinsics[...,None,None].unbind(dim=2)
 
-    i = torch.ones_like(d)
-    xn = (x - cx) / fx
-    yn = (y - cy) / fy
+    lon = (x - cx) / fx
+    lat = (y - cy) / fy
 
-    X = torch.stack([xn, yn, i, d], dim=-1)
+    # unit ray and inverse range
+    xn = torch.cos(lat) * torch.sin(lon)
+    yn = torch.sin(lat)
+    zn = torch.cos(lat) * torch.cos(lon)
+
+    X = torch.stack([xn, yn, zn, d], dim=-1)
     return X
 
 
@@ -35,14 +39,9 @@ def proj(X, intrinsics, depth=False):
     X, Y, Z, W = X.unbind(dim=-1)
     fx, fy, cx, cy = intrinsics[...,None,None].unbind(dim=2)
 
-    # d = 0.01 * torch.ones_like(Z)
-    # d[Z > 0.01] = 1.0 / Z[Z > 0.01]
-    # d = torch.ones_like(Z)
-    # d[Z.abs() > 0.1] = 1.0 / Z[Z.abs() > 0.1]
-
-    d = 1.0 / Z.clamp(min=0.1)
-    x = fx * (d * X) + cx
-    y = fy * (d * Y) + cy
+    d = 1.0 / torch.sqrt(X**2 + Y**2 + Z**2).clamp(min=0.1)
+    x = fx * torch.atan2(X, Z) + cx
+    y = fy * torch.atan2(Y, torch.sqrt(X**2 + Z**2)) + cy
 
     if depth:
         return torch.stack([x, y, d], dim=-1)
@@ -76,8 +75,9 @@ def transform(poses, patches, intrinsics, ii, jj, kk, depth=False, valid=False, 
 
         fx, fy, cx, cy = intrinsics[:,jj].unbind(dim=-1)
 
-        d = torch.zeros_like(Z)
-        d[Z.abs() > 0.2] = 1.0 / Z[Z.abs() > 0.2]
+        r = torch.sqrt(X**2 + Y**2 + Z**2)
+        s = torch.sqrt(X**2 + Z**2).clamp(min=1e-6)
+        r2, s2 = r.clamp(min=MIN_DEPTH)**2, s**2
 
         if isinstance(Gij, SE3):
             Ja = torch.stack([
@@ -96,8 +96,8 @@ def transform(poses, patches, intrinsics, ii, jj, kk, depth=False, valid=False, 
             ], dim=-1).view(1, len(ii), 4, 7)
         
         Jp = torch.stack([
-             fx*d,     o, -fx*X*d*d,  o,
-                o,  fy*d, -fy*Y*d*d,  o,
+                fx*Z/s2,        o,      -fx*X/s2,  o,
+            -fy*X*Y/(r2*s),  fy*s/r2, -fy*Y*Z/(r2*s),  o,
         ], dim=-1).view(1, len(ii), 2, 4)
 
         Jj = torch.matmul(Jp, Ja)
@@ -105,16 +105,23 @@ def transform(poses, patches, intrinsics, ii, jj, kk, depth=False, valid=False, 
         
         Jz = torch.matmul(Jp, Gij.matrix()[...,:,3:])
 
-        return x1, (Z > 0.2).float(), (Ji, Jj, Jz)
+        return x1, (r > MIN_DEPTH).float(), (Ji, Jj, Jz)
 
     if valid:
-        return x1, (X1[...,2] > 0.2).float()
+        return x1, (X1[...,:3].norm(dim=-1) > MIN_DEPTH).float()
         
     return x1
 
 def point_cloud(poses, patches, intrinsics, ix):
     """ generate point cloud from patches """
     return poses[:,ix,None,None].inv() * iproj(patches, intrinsics[:,ix])
+
+
+def wrap(delta, intrinsics):
+    """ wrap horizontal displacements across the image seam """
+    period = 2 * np.pi * intrinsics[...,0].view(1, -1, 1, 1)
+    dx, dy = delta.unbind(dim=-1)
+    return torch.stack([dx - period * torch.round(dx / period), dy], dim=-1)
 
 
 def flow_mag(poses, patches, intrinsics, ii, jj, kk, beta=0.3):
@@ -124,7 +131,7 @@ def flow_mag(poses, patches, intrinsics, ii, jj, kk, beta=0.3):
     coords1, val = transform(poses, patches, intrinsics, ii, jj, kk, tonly=False, valid=True)
     coords2 = transform(poses, patches, intrinsics, ii, jj, kk, tonly=True)
 
-    flow1 = (coords1 - coords0).norm(dim=-1)
-    flow2 = (coords2 - coords0).norm(dim=-1)
+    flow1 = wrap(coords1 - coords0, intrinsics[:,jj]).norm(dim=-1)
+    flow2 = wrap(coords2 - coords0, intrinsics[:,jj]).norm(dim=-1)
 
     return beta * flow1 + (1-beta) * flow2, (val > 0.5)

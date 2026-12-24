@@ -1,20 +1,15 @@
-# DPVI-SLAM
+# 360 DPVI-SLAM
 
-> Monocular visual-inertial SLAM with deep patch tracking and loop closure
+> Monocular 360° visual-inertial SLAM with deep patch tracking and loop closure
 
-A modified version of [DPV-SLAM](https://github.com/princeton-vl/DPVO) that uses the IMU backend of [DEIO](https://github.com/arclab-hku/DEIO) to estimate metric-scale trajectories.
-
-<p align="center">
-  <img src="assets/dpvi_slam_mh01.gif" width="720"><br>
-  <sub><a href="https://projects.asl.ethz.ch/datasets/euroc-mav/">EuRoC</a> MH_01, with loop detection deferred to the end of the sequence.</sub>
-</p>
+Code for **360DVIO: Deep Visual-Inertial Odometry Using a 360-Degree Camera** ([ICCAS 2026](https://doi.org/10.23919/ICCAS71419.2026.11813980)), reimplemented on [DPVI-SLAM](https://github.com/Leeseunghun03/DPVI-SLAM/tree/main) with loop closure added.
 
 ## Installation
 
 Tested on Ubuntu 22.04 with Python 3.11, PyTorch 2.3.1 and CUDA 11.8.
 
 ```bash
-git clone --recursive https://github.com/Leeseunghun03/DPVI-SLAM.git
+git clone --recursive -b 360ver https://github.com/Leeseunghun03/DPVI-SLAM.git
 cd DPVI-SLAM
 conda env create -f environment.yml
 conda activate dpvi
@@ -39,7 +34,7 @@ make python-install
 cd ../../..
 ```
 
-Download the DPVO weights ([models.zip](https://drive.google.com/file/d/1dRqftpImtHbbIPNBIseCv9EvrlHEnjhX/view?usp=sharing)) and place `dpvo.pth` in the repository root.
+Download the 360DVO weights ([Google Drive](https://drive.google.com/file/d/17x0V5DnXye5f1qlWLK80yRG6luInPmid/view?usp=sharing)) and place `360dvo.pth` in the repository root.
 
 ### Classic loop closure (optional)
 
@@ -80,70 +75,92 @@ pip install --no-build-isolation ./DPViewer
 
 Pass `--viz` to open the viewer.
 
-## EuRoC
+## Hilti
 
-Download the sequences in ASL format and place them as `<eurocdir>/<scene>/mav0`.
+Sequences of the [Hilti-Trimble SLAM Challenge 2026](https://github.com/Hilti-Research/hilti-trimble-slam-challenge-2026), with the two fisheye images stitched into a panorama in the `cam0` frame:
 
-```bash
-python evaluate_euroc.py --eurocdir <eurocdir> --scenes MH_01_easy --plot --save_trajectory
+```
+<hiltidir>/<scene>_pano/images/*.jpg
+<hiltidir>/<scene>_pano/cam_timestamps.txt    # one timestamp per image [s]
+<hiltidir>/<scene>_pano/imu_data.csv          # timestamp,ax,ay,az,gx,gy,gz
+<gtdir>/<scene>.txt                           # TUM format, cam0 to map
 ```
 
-Use `--opts ENABLE_IMU False` for monocular DPV-SLAM. `demo.py` works as in DPVO.
+```bash
+python evaluate_hilti.py --hiltidir <hiltidir> --gtdir <gtdir> --scenes floor_1_2025-05-05_run_1 --plot --save_trajectory
+```
+
+Use `--opts LOOP_CLOSURE False CLASSIC_LOOP_CLOSURE False` for visual-inertial odometry only, or `--opts ENABLE_IMU False` for monocular 360 DPV-SLAM.
+
+For a video or a directory of panoramas without IMU:
+
+```bash
+python demo.py --imagedir <path> --plot
+```
 
 ## Other datasets
 
-Copy `config/euroc.yaml` and set
+Copy `config/hilti.yaml` and set
 
 | Key | |
 |---|---|
 | `T_BC` | camera-to-body (IMU) transform, row-major 4x4 |
+| `TIME_OFFSET` | IMU time minus camera time |
 | `ACC_NOISE`, `GYR_NOISE` | white noise densities |
 | `ACC_BIAS_NOISE`, `GYR_BIAS_NOISE` | bias random walk densities |
 | `GRAVITY` | local gravity magnitude |
 
-Images must be undistorted, and H and W multiples of 16. Timestamps are in seconds.
+Images must be full 360° x 180° equirectangular panoramas, with H and W multiples of 16. The camera frame is x right, y down and z towards the image center. Timestamps are in seconds.
 
 ```python
 import torch
 from dpvo.config import cfg
 from dpvo.dpvo import DPVO
+from dpvo.stream import erp_intrinsics
 
 cfg.merge_from_file("config/my_dataset.yaml")
-slam = DPVO(cfg, "dpvo.pth", ht=H, wd=W)
+slam = DPVO(cfg, "360dvo.pth", ht=H, wd=W)
 slam.set_imu(imu)  # (N, 7): t, wx, wy, wz, ax, ay, az  [s, rad/s, m/s^2]
+intrinsics = torch.from_numpy(erp_intrinsics(H, W)).cuda()
 with torch.no_grad():
-    for t, image, intrinsics in stream:  # image: (3, H, W) uint8 BGR CUDA tensor, intrinsics: fx, fy, cx, cy
+    for t, image in stream:  # image: (3, H, W) uint8 BGR CUDA tensor
         slam(t, image, intrinsics)
     poses, tstamps = slam.terminate()
 ```
 
 ## Acknowledgements
 
-The GTSAM extensions in `thirdparty/gtsam` come from [DBA-Fusion](https://github.com/GREAT-WHU/DBA-Fusion) and [DM-VIO](https://github.com/lukasvst/dm-vio).
+The spherical convolution follows [360DVO](https://github.com/chris1004336379/360DVO) and [SphereNet](https://github.com/mty1203/spherenet). The GTSAM extensions in `thirdparty/gtsam` come from [DBA-Fusion](https://github.com/GREAT-WHU/DBA-Fusion) and [DM-VIO](https://github.com/lukasvst/dm-vio).
 
 ## References
 
+See the [main branch](https://github.com/Leeseunghun03/DPVI-SLAM/tree/main#references) for DPVO, DPV-SLAM and DEIO.
+
 ```bibtex
-@article{teed2023deep,
-  title={Deep Patch Visual Odometry},
-  author={Teed, Zachary and Lipson, Lahav and Deng, Jia},
-  journal={Advances in Neural Information Processing Systems},
-  year={2023}
+@inproceedings{lee2026360dvio,
+  title={{360DVIO}: Deep Visual-Inertial Odometry Using a 360-Degree Camera},
+  author={Lee, Seunghun and Nam, Jihun and Myung, Hyun},
+  booktitle={International Conference on Control, Automation and Systems},
+  pages={2607--2611},
+  year={2026},
+  doi={10.23919/ICCAS71419.2026.11813980}
 }
 
-@inproceedings{lipson2024deep,
-  title={Deep Patch Visual SLAM},
-  author={Lipson, Lahav and Teed, Zachary and Deng, Jia},
+@article{guo2026360dvo,
+  title={{360DVO}: Deep Visual Odometry for Monocular 360-Degree Camera},
+  author={Guo, Xiaopeng and Xu, Yinzhe and Huang, Huajian and Yeung, Sai-Kit},
+  journal={IEEE Robotics and Automation Letters},
+  volume={11},
+  number={3},
+  pages={3079--3086},
+  year={2026}
+}
+
+@inproceedings{coors2018spherenet,
+  title={{SphereNet}: Learning Spherical Representations for Detection and Classification in Omnidirectional Images},
+  author={Coors, Benjamin and Condurache, Alexandru Paul and Geiger, Andreas},
   booktitle={European Conference on Computer Vision},
-  year={2024}
-}
-
-@inproceedings{guan2025deio,
-  title={{DEIO}: Deep Event Inertial Odometry},
-  author={Guan, Weipeng and Lin, Fuling and Chen, Peiyu and Lu, Peng},
-  booktitle={Proceedings of the IEEE/CVF International Conference on Computer Vision Workshops},
-  pages={4665--4674},
-  year={2025}
+  year={2018}
 }
 ```
 

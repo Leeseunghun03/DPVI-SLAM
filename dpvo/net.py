@@ -99,13 +99,11 @@ class Patchifier(nn.Module):
         self.fnet = BasicEncoder4(output_dim=128, norm_fn='instance')
         self.inet = BasicEncoder4(output_dim=DIM, norm_fn='none')
 
-    def __image_gradient(self, images):
-        gray = ((images + 0.5) * (255.0 / 2)).sum(dim=2)
-        dx = gray[...,:-1,1:] - gray[...,:-1,:-1]
-        dy = gray[...,1:,:-1] - gray[...,:-1,:-1]
-        g = torch.sqrt(dx**2 + dy**2)
-        g = F.avg_pool2d(g, 4, 4)
-        return g
+    def __feature_gradient(self, fmap):
+        dx = fmap[...,:-1,1:] - fmap[...,:-1,:-1]
+        dy = fmap[...,1:,:-1] - fmap[...,:-1,:-1]
+        g = torch.sqrt(dx**2 + dy**2 + 1e-8).mean(dim=2)
+        return F.pad(g, (0, 1, 0, 1))
 
     def forward(self, images, patches_per_image=80, disps=None, centroid_sel_strat='RANDOM', return_color=False):
         """ extract patches from input images """
@@ -117,7 +115,7 @@ class Patchifier(nn.Module):
 
         # bias patch selection towards regions with high gradient
         if centroid_sel_strat == 'GRADIENT_BIAS':
-            g = self.__image_gradient(images)
+            g = self.__feature_gradient(fmap)
             x = torch.randint(1, w-1, size=[n, 3*patches_per_image], device="cuda")
             y = torch.randint(1, h-1, size=[n, 3*patches_per_image], device="cuda")
 

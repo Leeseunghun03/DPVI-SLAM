@@ -1,60 +1,46 @@
 import os
+from itertools import chain
+from pathlib import Path
+
 import cv2
 import numpy as np
-from multiprocessing import Process, Queue
-from pathlib import Path
-from itertools import chain
 
-def image_stream(queue, imagedir, calib, stride, skip=0):
+
+def erp_intrinsics(ht, wd):
+    """ pixels per radian and image center of a full equirectangular image """
+    return np.array([wd / (2 * np.pi), ht / np.pi, wd / 2, ht / 2])
+
+
+def resize_erp(image, scale=1.0):
+    """ resize to multiples of 16, cropping would break the 360 x 180 field of view """
+    h, w, _ = image.shape
+    size = (round(w * scale / 16) * 16, round(h * scale / 16) * 16)
+    if size == (w, h):
+        return image
+    return cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+
+
+def image_stream(queue, imagedir, stride, skip=0, tstamps=None):
     """ image generator """
-
-    calib = np.loadtxt(calib, delimiter=" ")
-    fx, fy, cx, cy = calib[:4]
-
-    K = np.eye(3)
-    K[0,0] = fx
-    K[0,2] = cx
-    K[1,1] = fy
-    K[1,2] = cy
+    assert os.path.exists(imagedir), imagedir
 
     img_exts = ["*.png", "*.jpeg", "*.jpg"]
-    image_list = sorted(chain.from_iterable(Path(imagedir).glob(e) for e in img_exts))[skip::stride]
-    assert os.path.exists(imagedir), imagedir
+    image_list = sorted(chain.from_iterable(Path(imagedir).glob(e) for e in img_exts))
+    if tstamps is None:
+        tstamps = range(len(image_list))
+    assert len(tstamps) == len(image_list), "one timestamp per image is required"
 
-    for t, imfile in enumerate(image_list):
-        image = cv2.imread(str(imfile))
-        if len(calib) > 4:
-            image = cv2.undistort(image, K, calib[4:])
+    for t, imfile in list(zip(tstamps, image_list))[skip::stride]:
+        image = resize_erp(cv2.imread(str(imfile)))
+        queue.put((t, image, erp_intrinsics(*image.shape[:2])))
 
-        if 0:
-            image = cv2.resize(image, None, fx=0.5, fy=0.5)
-            intrinsics = np.array([fx / 2, fy / 2, cx / 2, cy / 2])
-
-        else:
-            intrinsics = np.array([fx, fy, cx, cy])
-            
-        h, w, _ = image.shape
-        image = image[:h-h%16, :w-w%16]
-
-        queue.put((t, image, intrinsics))
-
-    queue.put((-1, image, intrinsics))
+    queue.put((-1, None, None))
 
 
-def video_stream(queue, imagedir, calib, stride, skip=0):
+def video_stream(queue, videofile, stride, skip=0):
     """ video generator """
-
-    calib = np.loadtxt(calib, delimiter=" ")
-    fx, fy, cx, cy = calib[:4]
-
-    K = np.eye(3)
-    K[0,0] = fx
-    K[0,2] = cx
-    K[1,1] = fy
-    K[1,2] = cy
-
-    assert os.path.exists(imagedir), imagedir
-    cap = cv2.VideoCapture(imagedir)
+    assert os.path.exists(videofile), videofile
+    cap = cv2.VideoCapture(videofile)
 
     t = 0
 
@@ -72,18 +58,10 @@ def video_stream(queue, imagedir, calib, stride, skip=0):
         if not ret:
             break
 
-        if len(calib) > 4:
-            image = cv2.undistort(image, K, calib[4:])
-
-        image = cv2.resize(image, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-        h, w, _ = image.shape
-        image = image[:h-h%16, :w-w%16]
-
-        intrinsics = np.array([fx*.5, fy*.5, cx*.5, cy*.5])
-        queue.put((t, image, intrinsics))
+        image = resize_erp(image, scale=0.5)
+        queue.put((t, image, erp_intrinsics(*image.shape[:2])))
 
         t += 1
 
-    queue.put((-1, image, intrinsics))
+    queue.put((-1, None, None))
     cap.release()
-

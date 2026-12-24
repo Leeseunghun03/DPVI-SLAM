@@ -169,7 +169,8 @@ class DPVO:
 
     def set_imu(self, data):
         """ data: (N, 7) array of [t, wx, wy, wz, ax, ay, az] in seconds, rad/s and m/s^2 """
-        self.imu_data = np.asarray(data, dtype=np.float64)
+        self.imu_data = np.array(data, dtype=np.float64)
+        self.imu_data[:, 0] -= self.cfg.TIME_OFFSET
 
     @property
     def poses(self):

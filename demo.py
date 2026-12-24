@@ -10,7 +10,7 @@ from evo.tools import file_interface
 
 from dpvo.config import cfg
 from dpvo.dpvo import DPVO
-from dpvo.plot_utils import plot_trajectory, save_output_for_COLMAP, save_ply
+from dpvo.plot_utils import plot_trajectory, save_ply
 from dpvo.stream import image_stream, video_stream
 from dpvo.utils import Timer
 
@@ -22,15 +22,15 @@ def show_image(image, t=0):
     cv2.waitKey(t)
 
 @torch.no_grad()
-def run(cfg, network, imagedir, calib, stride=1, skip=0, viz=False, timeit=False):
+def run(cfg, network, imagedir, stride=1, skip=0, viz=False, timeit=False):
 
     slam = None
     queue = Queue(maxsize=8)
 
     if os.path.isdir(imagedir):
-        reader = Process(target=image_stream, args=(queue, imagedir, calib, stride, skip))
+        reader = Process(target=image_stream, args=(queue, imagedir, stride, skip))
     else:
-        reader = Process(target=video_stream, args=(queue, imagedir, calib, stride, skip))
+        reader = Process(target=video_stream, args=(queue, imagedir, stride, skip))
 
     reader.start()
 
@@ -53,15 +53,14 @@ def run(cfg, network, imagedir, calib, stride=1, skip=0, viz=False, timeit=False
     points = slam.pg.points_.cpu().numpy()[:slam.m]
     colors = slam.pg.colors_.view(-1, 3).cpu().numpy()[:slam.m]
 
-    return slam.terminate(), (points, colors, (*intrinsics, H, W))
+    return slam.terminate(), (points, colors)
 
 
 if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser()
-    parser.add_argument('--network', type=str, default='dpvo.pth')
+    parser.add_argument('--network', type=str, default='360dvo.pth')
     parser.add_argument('--imagedir', type=str)
-    parser.add_argument('--calib', type=str)
     parser.add_argument('--name', type=str, help='name your run', default='result')
     parser.add_argument('--stride', type=int, default=2)
     parser.add_argument('--skip', type=int, default=0)
@@ -71,7 +70,6 @@ if __name__ == '__main__':
     parser.add_argument('--plot', action="store_true")
     parser.add_argument('--opts', nargs='+', default=[])
     parser.add_argument('--save_ply', action="store_true")
-    parser.add_argument('--save_colmap', action="store_true")
     parser.add_argument('--save_trajectory', action="store_true")
     args = parser.parse_args()
 
@@ -81,14 +79,11 @@ if __name__ == '__main__':
     print("Running with config...")
     print(cfg)
 
-    (poses, tstamps), (points, colors, calib) = run(cfg, args.network, args.imagedir, args.calib, args.stride, args.skip, args.viz, args.timeit)
+    (poses, tstamps), (points, colors) = run(cfg, args.network, args.imagedir, args.stride, args.skip, args.viz, args.timeit)
     trajectory = PoseTrajectory3D(positions_xyz=poses[:,:3], orientations_quat_wxyz=poses[:, [6, 3, 4, 5]], timestamps=tstamps)
 
     if args.save_ply:
         save_ply(args.name, points, colors)
-
-    if args.save_colmap:
-        save_output_for_COLMAP(args.name, trajectory, points, colors, *calib)
 
     if args.save_trajectory:
         Path("saved_trajectories").mkdir(exist_ok=True)
