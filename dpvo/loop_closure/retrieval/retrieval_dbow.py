@@ -121,5 +121,7 @@ class RetrievalDBOW:
         self.image_buffer[n] = image
     
     def close(self):
+        # images may still be queued if a loop was found, do not wait for them at exit
+        self.in_queue.cancel_join_thread()
         self.proc.terminate()
         self.proc.join()
